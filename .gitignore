@@ -1,0 +1,13 @@
+node_modules/
+.next/
+out/
+contracts/out/
+contracts/cache/
+contracts/lib/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts
+data/runtime-store.json

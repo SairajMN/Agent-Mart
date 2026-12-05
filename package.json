@@ -1,0 +1,45 @@
+{
+  "name": "agent-mart",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "contracts:build": "forge build",
+    "contracts:test": "forge test -vvv",
+    "contracts:deploy": "node --env-file=.env scripts/deploy-evm.mjs",
+    "hedera:init-topic": "node --env-file=.env scripts/init-hedera-topic.mjs"
+  },
+  "dependencies": {
+    "@bloxchain/contracts": "2.0.0",
+    "@bloxchain/sdk": "2.0.2",
+    "@hashgraph/sdk": "^2.81.0",
+    "@openzeppelin/contracts": "5.6.1",
+    "@openzeppelin/contracts-upgradeable": "5.6.1",
+    "@rainbow-me/rainbowkit": "^2.2.11",
+    "@tanstack/react-query": "^5.90.0",
+    "@x402/core": "2.33.0",
+    "@x402/fetch": "2.33.0",
+    "@x402/hedera": "2.33.0",
+    "lucide-react": "^0.544.0",
+    "motion": "^15.0.1",
+    "next": "^15.5.29",
+    "react": "^19.2.9",
+    "react-dom": "^19.2.9",
+    "viem": "^2.58.10",
+    "wagmi": "^2.19.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.13",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^4.1.13",
+    "typescript": "^5.9.3"
+  }
+}
