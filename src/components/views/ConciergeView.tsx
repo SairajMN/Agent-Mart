@@ -33,6 +33,7 @@ import { FormattedResult } from "@/components/ui/FormattedResult";
 import { SpotlightCard } from "@/components/ui/SpotlightCard";
 import { VoiceRecorderButton } from "@/components/ui/VoiceRecorderButton";
 import { AGENT_MART_ESCROW_ABI, CONTRACT_ADDRESSES } from "@/lib/contracts";
+import { saveBuyerHire } from "@/lib/buyer-history";
 import type { DeliveryMode, DeveloperBriefSpec } from "@/lib/store";
 
 export interface RecommendedAgentQuote {
@@ -536,6 +537,27 @@ export function ConciergeView({
             : t
         )
       );
+      saveBuyerHire({
+        id: runData.receipt?.ledgerId || `hire-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        walletAddress: walletAddress || "",
+        payerAccountId: runData.receipt?.payer || payerAccountId.trim(),
+        agentId: challenge.agent.id,
+        agentName: challenge.agent.name,
+        builderEns: challenge.agent.builderEns || challenge.agent.builderAddress,
+        prompt: challenge.prompt,
+        output: runData.output,
+        amountHbar: challenge.agent.priceHbar,
+        latencyMs: runData.latencyMs,
+        deliveryMode: runData.delivery?.deliveryMode ?? challenge.agent.deliveryMode,
+        githubUrl: runData.delivery?.githubUrl ?? challenge.agent.githubUrl,
+        localRunCommand: runData.delivery?.localRunCommand ?? challenge.agent.localRunCommand,
+        paymentTxId: runData.receipt?.paymentTxId ?? null,
+        paymentHashScanUrl: runData.receipt?.paymentHashScanUrl ?? null,
+        hcsTopicId: runData.receipt?.hcsTopicId ?? null,
+        hcsSequenceNumber: runData.receipt?.hcsSequenceNumber ?? null,
+        hcsHashScanUrl: runData.receipt?.hcsHashScanUrl ?? null,
+      });
       setPayerPrivateKey("");
       setRawPaymentSig("");
       setChallenge(null);
