@@ -53,10 +53,17 @@ export async function POST(request: Request) {
       { network: caipNetwork }
     );
 
-    const client = new x402Client().register(
-      caipNetwork,
-      new ExactHederaScheme(signer)
-    );
+    const client = new x402Client()
+      .setSpendControls({
+        allowedAssets: [
+          {
+            network: caipNetwork,
+            asset: "0.0.0",
+            maxAmountPerPayment: "100000000000", // 1,000 HBAR safety cap in tinybars
+          },
+        ],
+      })
+      .register(caipNetwork, new ExactHederaScheme(signer));
 
     const payload = await client.createPaymentPayload(paymentRequired);
     const paymentSignatureHeader = encodePaymentSignatureHeader(payload);
