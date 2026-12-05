@@ -116,3 +116,22 @@ curl -i -X POST http://localhost:3000/api/concierge/run \
   -H "Content-Type: application/json" \
   -d '{"agentId":"agent-risk-auditor","prompt":"Audit ERC-4626 withdraw ordering"}'
 ```
+
+---
+
+## ETHGlobal Agentic Markets — Partner Integrations & Transparency
+
+### Partner Prize Integrations (3 Selected)
+1. **Hedera (`@x402/hedera`, `@hashgraph/sdk`, Blocky402, Hedera EVM Testnet):**
+   - Deployed `VerifiedPass`, `AgentMartGuard`, and `AgentMartEscrow` on Hedera EVM Testnet (Chain ID `296`).
+   - `/api/concierge/run` enforces HTTP `402 Payment Required` via Blocky402, pays Builders 80% subcontract shares, and logs `{ timestamp, revenue, cost, netProfit, txId }` to HCS.
+2. **ENS (`viem/ens`):**
+   - Live Mainnet resolution of `.eth` names, avatars, and ENSv2 text records (`com.github`, `url`, `description`) in `src/lib/ens.ts` and `EnsBadge.tsx`.
+3. **ParticleCS / Bloxchain Protocol (`@bloxchain/contracts@2.0.0`, `@bloxchain/sdk@2.0.2`):**
+   - `AgentMartGuard.sol` inherits `GuardController` + `RuntimeRBAC` to enforce `VERIFIED_MEMBER_ROLE`, selector whitelists, spend caps, and review-before-settlement escrow guardrails (`GovernanceModal.tsx`).
+
+### AI Tool Attribution & Spec-Driven Workflow
+In accordance with ETHGlobal's **Use of AI Tools** policy:
+- **Human Direction & Product Ownership:** All product requirements, marketplace economics (80/20 split, satisfaction-gated settlement, voice-to-brief workflow, GitHub/local delivery), visual direction (monochrome shell + 1:1 holographic NFT), and final testing/verification were directed and reviewed by the team.
+- **AI-Assisted Implementation:** Coding assistants were used for scaffolding and accelerating implementation across `contracts/src/*.sol`, `contracts/test/AgentMart.t.sol`, `src/app/api/*`, and `src/components/*`.
+- **Planning & Spec Artifacts:** Full design and architecture specs used to direct development are included in [`docs/ui-design-spec.md`](docs/ui-design-spec.md) and [`docs/marketplace-v2-spec.md`](docs/marketplace-v2-spec.md).
