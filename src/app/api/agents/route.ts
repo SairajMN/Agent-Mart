@@ -2,12 +2,27 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveIdentity } from "@/lib/ens";
 import { assertSafeExternalWebhookUrl } from "@/lib/security";
-import { addRegisteredAgent, listAgents } from "@/lib/store";
+import {
+  addRegisteredAgent,
+  computeAgentRating,
+  listAgents,
+} from "@/lib/store";
 
 const getAgentsQuerySchema = z.object({
   tag: z.string().trim().max(40).optional(),
   search: z.string().trim().max(120).optional(),
+  builder: z.string().trim().max(100).optional(),
 });
+
+const githubUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .max(240)
+  .refine(
+    (u) => u.startsWith("https://github.com/") || u.startsWith("https://gitlab.com/"),
+    "Repository URL must start with https://github.com/ or https://gitlab.com/"
+  );
 
 const registerAgentBodySchema = z.object({
   name: z.string().trim().min(2).max(80),
@@ -20,7 +35,14 @@ const registerAgentBodySchema = z.object({
     .nullable()
     .optional()
     .default(null),
-  endpointUrl: z.string().trim().url().max(240),
+  deliveryMode: z
+    .enum(["cloud", "github", "hybrid"])
+    .optional()
+    .default("cloud"),
+  endpointUrl: z.string().trim().max(240).optional().default(""),
+  githubUrl: githubUrlSchema.nullable().optional().default(null),
+  localRunCommand: z.string().trim().max(180).nullable().optional().default(null),
+  sampleInput: z.string().trim().max(400).optional().default(""),
   priceHbar: z.number().positive().max(10_000),
   tags: z.array(z.string().trim().min(1).max(24)).min(1).max(8),
   onChainId: z.number().int().positive().nullable().optional().default(null),
@@ -37,6 +59,7 @@ export async function GET(request: Request) {
   const parsed = getAgentsQuerySchema.safeParse({
     tag: searchParams.get("tag") ?? undefined,
     search: searchParams.get("search") ?? undefined,
+    builder: searchParams.get("builder") ?? undefined,
   });
 
   if (!parsed.success) {
@@ -51,6 +74,14 @@ export async function GET(request: Request) {
     const tagLower = parsed.data.tag.toLowerCase();
     agents = agents.filter((a) =>
       a.tags.some((t) => t.toLowerCase() === tagLower)
+    );
+  }
+  if (parsed.data.builder) {
+    const b = parsed.data.builder.toLowerCase();
+    agents = agents.filter(
+      (a) =>
+        a.builderAddress.toLowerCase() === b ||
+        a.builderEns.toLowerCase() === b
     );
   }
   if (parsed.data.search) {
@@ -71,6 +102,7 @@ export async function GET(request: Request) {
       );
       return {
         ...agent,
+        avgRating: computeAgentRating(agent),
         resolvedIdentity: identity,
       };
     })
@@ -96,21 +128,46 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
-  try {
-    await assertSafeExternalWebhookUrl(data.endpointUrl);
-  } catch (err) {
+
+  if (
+    (data.deliveryMode === "cloud" || data.deliveryMode === "hybrid") &&
+    !data.endpointUrl
+  ) {
     return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Agent endpoint failed SSRF safety validation",
-      },
+      { error: "HTTPS Endpoint URL is required for Cloud or Hybrid agents" },
       { status: 400 }
     );
   }
 
-  const identity = await resolveIdentity(data.builderEns || data.builderAddress);
+  if (
+    (data.deliveryMode === "github" || data.deliveryMode === "hybrid") &&
+    !data.githubUrl
+  ) {
+    return NextResponse.json(
+      { error: "GitHub Repository URL is required for GitHub or Hybrid agents" },
+      { status: 400 }
+    );
+  }
+
+  if (data.endpointUrl) {
+    try {
+      await assertSafeExternalWebhookUrl(data.endpointUrl);
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : "Agent endpoint failed SSRF safety validation",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  const identity = await resolveIdentity(
+    data.builderEns || data.builderAddress
+  );
   const subcontractCostHbar = Number((data.priceHbar * 0.8).toFixed(4));
   const inferenceCostHbar = Number((data.priceHbar * 0.02).toFixed(4));
   const slug = data.name
@@ -126,7 +183,11 @@ export async function POST(request: Request) {
     builderAddress: data.builderAddress,
     builderEns: identity.ensName || data.builderEns,
     hederaPayTo: data.hederaPayTo,
-    endpointUrl: data.endpointUrl,
+    deliveryMode: data.deliveryMode,
+    endpointUrl: data.endpointUrl || data.githubUrl || "",
+    githubUrl: data.githubUrl,
+    localRunCommand: data.localRunCommand,
+    sampleInput: data.sampleInput || `Test ${data.name} with sample input`,
     isInternal: false,
     priceHbar: data.priceHbar,
     subcontractCostHbar,
@@ -136,7 +197,13 @@ export async function POST(request: Request) {
   });
 
   return NextResponse.json(
-    { agent: { ...created, resolvedIdentity: identity } },
+    {
+      agent: {
+        ...created,
+        avgRating: null,
+        resolvedIdentity: identity,
+      },
+    },
     { status: 201 }
   );
 }
