@@ -216,6 +216,7 @@ export async function POST(request: Request) {
     timestamp,
     agentId: agent.id,
     agentName: agent.name,
+    builderAddress: agent.builderAddress,
     builderEns: agent.builderEns || agent.builderAddress,
     counterparty: settledPayment.payer,
     revenueHbar: agent.priceHbar,
@@ -230,7 +231,7 @@ export async function POST(request: Request) {
     settlementMode: payoutTxId || hcsAttestation.hcsTxId ? "hedera-live" : "x402-verified",
   });
 
-  await incrementAgentRuns(agent.id);
+  await incrementAgentRuns(agent.id, latencyMs);
 
   return NextResponse.json(
     {
@@ -239,6 +240,12 @@ export async function POST(request: Request) {
       agentName: agent.name,
       output: agentOutput,
       latencyMs,
+      delivery: {
+        deliveryMode: agent.deliveryMode,
+        githubUrl: agent.githubUrl,
+        localRunCommand: agent.localRunCommand,
+        endpointUrl: agent.endpointUrl,
+      },
       receipt: {
         ledgerId: ledgerEntry.id,
         payer: settledPayment.payer,
