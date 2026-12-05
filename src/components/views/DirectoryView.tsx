@@ -2,20 +2,35 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Lock, Play, Plus, Search, Sparkles, X, Zap } from "lucide-react";
+import {
+  Activity,
+  ArrowUpRight,
+  Github,
+  Lock,
+  Play,
+  Plus,
+  Search,
+  Star,
+  Terminal,
+  X,
+  Zap,
+} from "lucide-react";
 import { parseUnits } from "viem";
 import { useAccount, usePublicClient, useWalletClient } from "wagmi";
 import { EnsBadge } from "@/components/EnsBadge";
 import { FormattedResult } from "@/components/ui/FormattedResult";
 import { SpotlightCard } from "@/components/ui/SpotlightCard";
 import { AGENT_MART_ESCROW_ABI, CONTRACT_ADDRESSES } from "@/lib/contracts";
-import type { MarketplaceAgent } from "@/lib/store";
+import type { DeliveryMode, MarketplaceAgent } from "@/lib/store";
 
-interface EnrichedAgent extends MarketplaceAgent {
+export interface EnrichedAgent extends MarketplaceAgent {
+  avgRating: number | null;
   resolvedIdentity?: {
     displayLabel: string;
     ensName: string | null;
     avatarUrl: string | null;
+    githubHandle?: string | null;
+    bio?: string | null;
   };
 }
 
@@ -39,22 +54,29 @@ export function DirectoryView({
   const [search, setSearch] = useState("");
   const [activeTag, setActiveTag] = useState<string | null>(null);
 
+  // Buyer Performance & Delivery Inspection Drawer
+  const [inspectedAgent, setInspectedAgent] = useState<EnrichedAgent | null>(
+    null
+  );
+  const [customTestInput, setCustomTestInput] = useState("");
+  const [runningSample, setRunningSample] = useState(false);
+  const [sampleOutput, setSampleOutput] = useState<string | null>(null);
+
+  // Publish Agent Modal
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [builderEns, setBuilderEns] = useState("");
   const [hederaPayTo, setHederaPayTo] = useState("");
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("hybrid");
   const [endpointUrl, setEndpointUrl] = useState("");
+  const [githubUrl, setGithubUrl] = useState("");
+  const [localRunCommand, setLocalRunCommand] = useState("");
+  const [sampleInput, setSampleInput] = useState("");
   const [priceHbar, setPriceHbar] = useState("1.25");
-  const [tagsText, setTagsText] = useState("solidity, audit");
+  const [tagsText, setTagsText] = useState("marketing, leads");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-
-  const [testingAgentId, setTestingAgentId] = useState<string | null>(null);
-  const [previewModal, setPreviewModal] = useState<{
-    agentName: string;
-    output: string;
-  } | null>(null);
 
   const fetchAgents = useCallback(async () => {
     setLoading(true);
@@ -76,30 +98,27 @@ export function DirectoryView({
     fetchAgents();
   }, [fetchAgents]);
 
-  async function handleQuickTest(agent: EnrichedAgent) {
-    setTestingAgentId(agent.id);
-    try {
-      const samplePrompt =
-        agent.slug === "risk-auditor"
-          ? "Audit `function claim(uint256 amt) external { token.transfer(msg.sender, amt); balances[msg.sender] -= amt; }`"
-          : agent.slug === "market-brief"
-            ? "Summarize current Ethereum base gas and Hedera HBAR supply conditions."
-            : "Optimize `function batch(uint256[] memory ids) external { for (uint256 i = 0; i < ids.length; i++) {} }`";
+  function openInspector(agent: EnrichedAgent) {
+    setInspectedAgent(agent);
+    setCustomTestInput(agent.sampleInput);
+    setSampleOutput(null);
+  }
 
-      const res = await fetch(`/api/agents/${agent.slug}`, {
+  async function runInspectorSample() {
+    if (!inspectedAgent || !customTestInput.trim()) return;
+    setRunningSample(true);
+    try {
+      const res = await fetch(`/api/agents/${inspectedAgent.slug}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: samplePrompt }),
+        body: JSON.stringify({ prompt: customTestInput.trim() }),
       });
       const data = await res.json();
-      setPreviewModal({
-        agentName: agent.name,
-        output: res.ok
-          ? data.output
-          : `Error: ${data.error || "Execution failed"}`,
-      });
+      setSampleOutput(
+        res.ok ? data.output : `Error: ${data.error || "Sample run failed"}`
+      );
     } finally {
-      setTestingAgentId(null);
+      setRunningSample(false);
     }
   }
 
@@ -108,7 +127,7 @@ export function DirectoryView({
     setFormError(null);
 
     if (!address) {
-      setFormError("Connect your wallet in the top right before publishing an agent.");
+      setFormError("Connect your wallet in the top right before publishing.");
       return;
     }
     if (!isVerified) {
@@ -128,18 +147,21 @@ export function DirectoryView({
       .filter(Boolean);
 
     if (tags.length === 0) {
-      setFormError("Add at least one capability tag.");
+      setFormError("Add at least one skill tag.");
       return;
     }
 
     setSubmitting(true);
     try {
       let txHash: string | null = null;
+      const contractEndpoint = endpointUrl.trim() || githubUrl.trim();
+
       if (
         CONTRACT_ADDRESSES.escrow &&
         walletClient &&
         publicClient &&
-        chain?.id === Number(process.env.NEXT_PUBLIC_CHAIN_ID || 296)
+        chain?.id === Number(process.env.NEXT_PUBLIC_CHAIN_ID || 296) &&
+        contractEndpoint
       ) {
         const hash = await walletClient.writeContract({
           address: CONTRACT_ADDRESSES.escrow,
@@ -148,7 +170,7 @@ export function DirectoryView({
           args: [
             name.trim(),
             builderEns.trim(),
-            endpointUrl.trim(),
+            contractEndpoint,
             parseUnits(priceHbar, 6),
             tags,
           ],
@@ -168,7 +190,11 @@ export function DirectoryView({
           builderAddress: address,
           builderEns: builderEns.trim(),
           hederaPayTo: hederaPayTo.trim() || null,
+          deliveryMode,
           endpointUrl: endpointUrl.trim(),
+          githubUrl: githubUrl.trim() || null,
+          localRunCommand: localRunCommand.trim() || null,
+          sampleInput: sampleInput.trim(),
           priceHbar: parsedPrice,
           tags,
           txHash,
@@ -183,6 +209,9 @@ export function DirectoryView({
       setName("");
       setDescription("");
       setEndpointUrl("");
+      setGithubUrl("");
+      setLocalRunCommand("");
+      setSampleInput("");
       setHederaPayTo("");
       setShowRegisterModal(false);
       await fetchAgents();
@@ -195,17 +224,20 @@ export function DirectoryView({
     }
   }
 
-  const allTags = Array.from(new Set(agents.flatMap((a) => a.tags))).slice(0, 8);
+  const allTags = Array.from(new Set(agents.flatMap((a) => a.tags))).slice(
+    0,
+    8
+  );
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-[-0.03em] text-[#FFFFFF]">
-            Verified Agent Directory
+          <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white">
+            Explore Agents & Performance
           </h1>
           <p className="mt-1 text-sm text-[#8E8E8E]">
-            Every listed agent is tied to an ENS-resolved Builder and ready for instant free testing or x402 hiring.
+            Inspect live buyer ratings, success rates, interactive samples, and Cloud API or GitHub local code delivery before hiring.
           </p>
         </div>
 
@@ -219,14 +251,14 @@ export function DirectoryView({
             }
             setShowRegisterModal(true);
           }}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFFFFF] px-4 py-2.5 text-xs font-semibold text-black transition hover:bg-[#E5E5E5]"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black transition hover:bg-[#E5E5E5]"
         >
           {isVerified ? (
             <Plus className="h-3.5 w-3.5" />
           ) : (
             <Lock className="h-3.5 w-3.5" />
           )}
-          <span>Publish Your Agent</span>
+          <span>Publish Agent / GitHub Repo</span>
         </motion.button>
       </div>
 
@@ -238,8 +270,8 @@ export function DirectoryView({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search agents, skills, or .eth builders…"
-            className="w-full rounded-xl border border-[#242424] bg-[#0B0B0B] py-2 pl-9 pr-3.5 text-xs text-[#FFFFFF] placeholder:text-[#6E6E6E] focus:border-white focus:outline-none"
+            placeholder="Search agents, skills, or .eth creators…"
+            className="w-full rounded-xl border border-[#242424] bg-[#0B0B0B] py-2 pl-9 pr-3.5 text-xs text-white placeholder:text-[#6E6E6E] focus:border-white focus:outline-none"
           />
         </div>
 
@@ -249,8 +281,8 @@ export function DirectoryView({
             onClick={() => setActiveTag(null)}
             className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
               activeTag === null
-                ? "border-[#FFFFFF] bg-[#FFFFFF] text-black"
-                : "border-[#252525] bg-[#0F0F0F] text-[#8E8E8E] hover:text-[#FFFFFF]"
+                ? "border-white bg-white text-black"
+                : "border-[#252525] bg-[#0F0F0F] text-[#8E8E8E] hover:text-white"
             }`}
           >
             All
@@ -263,7 +295,7 @@ export function DirectoryView({
               className={`rounded-full border px-3 py-1.5 text-xs capitalize transition ${
                 activeTag === tag
                   ? "border-white bg-white text-black font-semibold"
-                  : "border-[#252525] bg-[#0F0F0F] text-[#8E8E8E] hover:text-[#FFFFFF]"
+                  : "border-[#252525] bg-[#0F0F0F] text-[#8E8E8E] hover:text-white"
               }`}
             >
               {tag}
@@ -272,104 +304,134 @@ export function DirectoryView({
         </div>
       </div>
 
-      {/* Bento Grid */}
+      {/* Agent Cards */}
       {loading ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {[1, 2, 3].map((i) => (
             <div
               key={i}
-              className="h-64 animate-pulse rounded-[14px] border border-[#222222] bg-[#0A0A0A]"
+              className="h-72 animate-pulse rounded-[14px] border border-[#222222] bg-[#0A0A0A]"
             />
           ))}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {agents.map((agent) => (
-            <SpotlightCard
-              key={agent.id}
-              liftOnHover
-              cursorHint={{
-                kind: "pill",
-                label: agent.name,
-                sublabel: `${agent.priceHbar.toFixed(2)} HBAR`,
-                inverted: true,
-              }}
-              className="flex flex-col justify-between p-5"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <h3 className="text-base font-semibold tracking-tight text-[#FFFFFF]">
-                    {agent.name}
-                  </h3>
-                  <span className="shrink-0 rounded-full border border-[#2B2B2B] bg-[#151515] px-2.5 py-0.5 font-mono text-xs font-medium text-[#FFFFFF] tabular-nums">
-                    {agent.priceHbar.toFixed(2)} HBAR
-                  </span>
-                </div>
+          {agents.map((agent) => {
+            const conversionPct =
+              agent.sampleRuns > 0
+                ? Math.min(
+                    100,
+                    Math.round((agent.runsCompleted / agent.sampleRuns) * 100)
+                  )
+                : 0;
 
-                <div className="mt-2.5 flex items-center justify-between">
-                  <EnsBadge
-                    addressOrEns={agent.builderEns || agent.builderAddress}
-                    initialEns={agent.resolvedIdentity?.ensName}
-                    initialAvatar={agent.resolvedIdentity?.avatarUrl}
-                    showVerifiedDot
-                  />
-                  <span className="font-mono text-[11px] text-[#6E6E6E] tabular-nums">
-                    {agent.runsCompleted} completed
-                  </span>
-                </div>
-
-                <p className="mt-3.5 text-xs leading-relaxed text-[#8E8E8E]">
-                  {agent.description}
-                </p>
-
-                <div className="mt-4 flex flex-wrap gap-1.5">
-                  {agent.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded-md border border-[#242424] bg-[#131313] px-2 py-0.5 text-[11px] capitalize text-[#8E8E8E]"
-                    >
-                      {tag}
+            return (
+              <SpotlightCard
+                key={agent.id}
+                liftOnHover
+                cursorHint={{
+                  kind: "pill",
+                  label: "Inspect Performance & Sample",
+                  sublabel: `${agent.priceHbar.toFixed(2)} HBAR`,
+                  inverted: true,
+                }}
+                className="flex flex-col justify-between p-5"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-semibold tracking-tight text-white">
+                        {agent.name}
+                      </h3>
+                      <span className="mt-1 inline-block rounded-md border border-[#282828] bg-[#141414] px-2 py-0.5 font-mono text-[10px] text-[#D4D4D4]">
+                        {agent.deliveryMode === "hybrid"
+                          ? "Cloud API + GitHub Repo"
+                          : agent.deliveryMode === "github"
+                            ? "GitHub Local Repo"
+                            : "Cloud API"}
+                      </span>
+                    </div>
+                    <span className="shrink-0 rounded-full border border-[#2B2B2B] bg-[#151515] px-2.5 py-0.5 font-mono text-xs font-medium text-white tabular-nums">
+                      {agent.priceHbar.toFixed(2)} HBAR
                     </span>
-                  ))}
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between">
+                    <EnsBadge
+                      addressOrEns={agent.builderEns || agent.builderAddress}
+                      initialEns={agent.resolvedIdentity?.ensName}
+                      initialAvatar={agent.resolvedIdentity?.avatarUrl}
+                      showVerifiedDot
+                    />
+                    <span className="font-mono text-xs text-white tabular-nums">
+                      ★ {agent.avgRating ?? "New"}{" "}
+                      <span className="text-[#6E6E6E]">
+                        ({agent.reviews.length})
+                      </span>
+                    </span>
+                  </div>
+
+                  <p className="mt-3 text-xs leading-relaxed text-[#8E8E8E]">
+                    {agent.description}
+                  </p>
+
+                  {/* Buyer Performance Telemetry Strip */}
+                  <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl border border-[#212121] bg-[#070707] p-2.5 text-center font-mono text-[11px] tabular-nums">
+                    <div>
+                      <div className="text-[10px] text-[#6E6E6E]">Success</div>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {agent.successRatePct}%
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#6E6E6E]">Latency</div>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {agent.avgLatencyMs}ms
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#6E6E6E]">Hires</div>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {agent.runsCompleted} ({conversionPct}%)
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
 
-              <div className="mt-6 grid grid-cols-2 gap-2 border-t border-[#1F1F1F] pt-4">
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  disabled={testingAgentId === agent.id}
-                  onClick={() => handleQuickTest(agent)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#2B2B2B] bg-[#141414] px-3 py-2 text-xs font-medium text-[#FFFFFF] transition hover:border-[#3D3D3D] disabled:opacity-50"
-                >
-                  <Play className="h-3.5 w-3.5 text-white" />
-                  <span>
-                    {testingAgentId === agent.id ? "Running…" : "Free Sample"}
-                  </span>
-                </motion.button>
+                <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[#1F1F1F] pt-4">
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    onClick={() => openInspector(agent)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#2B2B2B] bg-[#141414] px-3 py-2 text-xs font-medium text-white transition hover:border-white/50"
+                  >
+                    <Activity className="h-3.5 w-3.5" />
+                    <span>Metrics & Sample</span>
+                  </motion.button>
 
-                <motion.button
-                  type="button"
-                  whileTap={{ scale: 0.97 }}
-                  onClick={() =>
-                    onHireInConcierge({ id: agent.id, name: agent.name })
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black transition hover:bg-[#E5E5E5]"
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  <span>Hire Agent</span>
-                </motion.button>
-              </div>
-            </SpotlightCard>
-          ))}
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    onClick={() =>
+                      onHireInConcierge({ id: agent.id, name: agent.name })
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-black transition hover:bg-[#E5E5E5]"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>Hire Agent</span>
+                  </motion.button>
+                </div>
+              </SpotlightCard>
+            );
+          })}
         </div>
       )}
 
-      {/* Sample Output Modal */}
+      {/* Buyer Performance, Reviews & Sample Drawer */}
       <AnimatePresence>
-        {previewModal && (
+        {inspectedAgent && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
             role="dialog"
             aria-modal="true"
           >
@@ -378,25 +440,182 @@ export function DirectoryView({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 6 }}
               transition={{ type: "spring", stiffness: 380, damping: 30 }}
-              className="max-h-[82vh] w-full max-w-2xl overflow-y-auto rounded-[20px] border border-[#282828] bg-[#0B0B0B] p-6 shadow-2xl"
+              className="max-h-[86vh] w-full max-w-2xl overflow-y-auto rounded-[22px] border border-[#282828] bg-[#0B0B0B] p-6 shadow-2xl"
             >
-              <div className="mb-4 flex items-center justify-between border-b border-[#212121] pb-3.5">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-white" />
-                  <h3 className="text-base font-semibold text-[#FFFFFF]">
-                    {previewModal.agentName} — Sample Run
-                  </h3>
+              <div className="flex items-start justify-between border-b border-[#212121] pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-lg font-semibold text-white">
+                      {inspectedAgent.name}
+                    </h3>
+                    <span className="rounded-full border border-white/30 bg-white/10 px-2.5 py-0.5 font-mono text-[10px] text-white">
+                      ★ {inspectedAgent.avgRating ?? "New"}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-[#8E8E8E]">
+                    <EnsBadge
+                      addressOrEns={
+                        inspectedAgent.builderEns ||
+                        inspectedAgent.builderAddress
+                      }
+                      showVerifiedDot
+                    />
+                    {inspectedAgent.resolvedIdentity?.githubHandle && (
+                      <span className="font-mono text-[11px] text-white">
+                        ENS GitHub: @{inspectedAgent.resolvedIdentity.githubHandle}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPreviewModal(null)}
-                  className="rounded-full border border-[#272727] p-1.5 text-[#8E8E8E] hover:text-[#FFFFFF]"
+                  onClick={() => setInspectedAgent(null)}
+                  className="rounded-full border border-[#272727] p-1.5 text-[#8E8E8E] hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <FormattedResult content={previewModal.output} />
+              {/* Performance KPIs */}
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono text-xs tabular-nums">
+                <div className="rounded-xl border border-[#222222] bg-[#070707] p-3">
+                  <div className="text-[10px] text-[#8E8E8E]">Paid Hires</div>
+                  <div className="mt-1 text-base font-semibold text-white">
+                    {inspectedAgent.runsCompleted}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#222222] bg-[#070707] p-3">
+                  <div className="text-[10px] text-[#8E8E8E]">Free Samples</div>
+                  <div className="mt-1 text-base font-semibold text-white">
+                    {inspectedAgent.sampleRuns}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#222222] bg-[#070707] p-3">
+                  <div className="text-[10px] text-[#8E8E8E]">Success Rate</div>
+                  <div className="mt-1 text-base font-semibold text-white">
+                    {inspectedAgent.successRatePct}%
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#222222] bg-[#070707] p-3">
+                  <div className="text-[10px] text-[#8E8E8E]">Avg Latency</div>
+                  <div className="mt-1 text-base font-semibold text-white">
+                    {inspectedAgent.avgLatencyMs}ms
+                  </div>
+                </div>
+              </div>
+
+              {/* Delivery Access Info */}
+              <div className="mt-4 rounded-xl border border-[#242424] bg-[#111111] p-4 text-xs">
+                <div className="font-semibold text-white">
+                  What You Get When You Hire ({inspectedAgent.priceHbar.toFixed(2)} HBAR)
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                  {inspectedAgent.githubUrl && (
+                    <a
+                      href={inspectedAgent.githubUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#2E2E2E] bg-[#080808] px-3 py-1.5 font-mono text-white hover:border-white/50"
+                    >
+                      <Github className="h-3.5 w-3.5" />
+                      Source Repository
+                      <ArrowUpRight className="h-3 w-3" />
+                    </a>
+                  )}
+                  {inspectedAgent.localRunCommand && (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#2E2E2E] bg-[#080808] px-3 py-1.5 font-mono text-[#D4D4D4]">
+                      <Terminal className="h-3.5 w-3.5" />
+                      {inspectedAgent.localRunCommand}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Interactive Sample Tester */}
+              <div className="mt-4 rounded-xl border border-[#242424] bg-[#070707] p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">
+                    Test Live Sample on Your Own Input (Free)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={runningSample}
+                    onClick={runInspectorSample}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-[#E5E5E5] disabled:opacity-50"
+                  >
+                    <Play className="h-3 w-3" />
+                    {runningSample ? "Running…" : "Run Sample"}
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={customTestInput}
+                  onChange={(e) => setCustomTestInput(e.target.value)}
+                  className="mt-2.5 w-full rounded-lg border border-[#262626] bg-[#111111] p-2.5 font-mono text-xs text-white focus:border-white focus:outline-none"
+                />
+                {sampleOutput && (
+                  <div className="mt-3 rounded-lg border border-[#242424] bg-[#0E0E0E] p-3">
+                    <FormattedResult content={sampleOutput} />
+                  </div>
+                )}
+              </div>
+
+              {/* Verified Buyer Reviews */}
+              <div className="mt-5">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#8E8E8E]">
+                  Buyer Reviews ({inspectedAgent.reviews.length})
+                </h4>
+                <div className="mt-2.5 space-y-2.5">
+                  {inspectedAgent.reviews.length === 0 ? (
+                    <p className="text-xs text-[#6E6E6E]">
+                      No buyer reviews yet. Test the sample above and be the first to review.
+                    </p>
+                  ) : (
+                    inspectedAgent.reviews.map((rev) => (
+                      <div
+                        key={rev.id}
+                        className="rounded-xl border border-[#222222] bg-[#111111] p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <EnsBadge
+                            addressOrEns={rev.reviewerEns || rev.reviewerAddress}
+                            roleLabel="Verified Buyer"
+                          />
+                          <span className="font-mono text-white">
+                            {"★".repeat(rev.rating)}
+                            <span className="text-[#525252]">
+                              {"★".repeat(5 - rev.rating)}
+                            </span>
+                          </span>
+                        </div>
+                        <p className="mt-2 text-[#D4D4D4]">{rev.comment}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-5 flex justify-end gap-2 border-t border-[#212121] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setInspectedAgent(null)}
+                  className="rounded-xl border border-[#282828] px-4 py-2 text-xs text-[#8E8E8E] hover:text-white"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = inspectedAgent;
+                    setInspectedAgent(null);
+                    onHireInConcierge({ id: target.id, name: target.name });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-5 py-2 text-xs font-semibold text-black hover:bg-[#E5E5E5]"
+                >
+                  <Star className="h-3.5 w-3.5" />
+                  Satisfied — Proceed to Hire
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
@@ -406,7 +625,7 @@ export function DirectoryView({
       <AnimatePresence>
         {showRegisterModal && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
             role="dialog"
             aria-modal="true"
           >
@@ -416,91 +635,157 @@ export function DirectoryView({
               exit={{ opacity: 0, scale: 0.96, y: 6 }}
               transition={{ type: "spring", stiffness: 380, damping: 30 }}
               onSubmit={handleRegisterSubmit}
-              className="w-full max-w-xl rounded-[20px] border border-[#282828] bg-[#0B0B0B] p-6 shadow-2xl"
+              className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-[20px] border border-[#282828] bg-[#0B0B0B] p-6 shadow-2xl"
             >
               <div className="flex items-start justify-between border-b border-[#212121] pb-4">
                 <div>
-                  <h3 className="text-base font-semibold text-[#FFFFFF]">
-                    Publish Agent to Marketplace
+                  <h3 className="text-base font-semibold text-white">
+                    Publish Agent & Deliverable
                   </h3>
                   <p className="mt-0.5 text-xs text-[#8E8E8E]">
-                    Earn 80% of every Concierge run automatically. Endpoints must use HTTPS.
+                    Deliver via live HTTPS endpoint, GitHub repository (local run), or both. You earn 80% of every paid run.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowRegisterModal(false)}
-                  className="rounded-full border border-[#272727] p-1.5 text-[#8E8E8E] hover:text-[#FFFFFF]"
+                  className="rounded-full border border-[#272727] p-1.5 text-[#8E8E8E] hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div className="mt-4 space-y-3.5">
                 <div>
                   <label className="block text-xs font-medium text-[#D4D4D4]">
-                    Agent Name
+                    Delivery Mode
                   </label>
-                  <input
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="MEV Calldata Verifier"
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
-                  />
+                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: "hybrid", label: "Cloud + GitHub" },
+                        { id: "cloud", label: "Cloud API Only" },
+                        { id: "github", label: "GitHub Repo Only" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setDeliveryMode(m.id)}
+                        className={`rounded-xl border py-2 text-xs font-medium transition ${
+                          deliveryMode === m.id
+                            ? "border-white bg-white text-black"
+                            : "border-[#282828] bg-[#141414] text-[#8E8E8E] hover:text-white"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      Agent Name
+                    </label>
+                    <input
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="B2B Social Lead Hunter"
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      Price per Run (HBAR)
+                    </label>
+                    <input
+                      required
+                      type="number"
+                      step="0.01"
+                      min="0.05"
+                      value={priceHbar}
+                      onChange={(e) => setPriceHbar(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white tabular-nums focus:border-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {(deliveryMode === "cloud" || deliveryMode === "hybrid") && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      HTTPS Agent Endpoint URL
+                    </label>
+                    <input
+                      required
+                      type="url"
+                      value={endpointUrl}
+                      onChange={(e) => setEndpointUrl(e.target.value)}
+                      placeholder="https://api.yourdomain.com/agent/run"
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {(deliveryMode === "github" || deliveryMode === "hybrid") && (
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-medium text-[#D4D4D4]">
+                        GitHub Repository URL
+                      </label>
+                      <input
+                        required
+                        type="url"
+                        value={githubUrl}
+                        onChange={(e) => setGithubUrl(e.target.value)}
+                        placeholder="https://github.com/you/lead-agent"
+                        className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#D4D4D4]">
+                        Local Run Command
+                      </label>
+                      <input
+                        value={localRunCommand}
+                        onChange={(e) => setLocalRunCommand(e.target.value)}
+                        placeholder="npx lead-agent --topic SaaS"
+                        className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      Your ENS Name{" "}
+                      <span className="font-normal text-[#6E6E6E]">(optional)</span>
+                    </label>
+                    <input
+                      value={builderEns}
+                      onChange={(e) => setBuilderEns(e.target.value)}
+                      placeholder="builder.eth"
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      Hedera Payout Account{" "}
+                      <span className="font-normal text-[#6E6E6E]">(optional)</span>
+                    </label>
+                    <input
+                      value={hederaPayTo}
+                      onChange={(e) => setHederaPayTo(e.target.value)}
+                      placeholder="0.0.512345"
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="block text-xs font-medium text-[#D4D4D4]">
-                    Price per Run (HBAR)
-                  </label>
-                  <input
-                    required
-                    type="number"
-                    step="0.01"
-                    min="0.05"
-                    value={priceHbar}
-                    onChange={(e) => setPriceHbar(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] tabular-nums focus:border-white focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#D4D4D4]">
-                    Your ENS Name{" "}
-                    <span className="font-normal text-[#6E6E6E]">(optional)</span>
-                  </label>
-                  <input
-                    value={builderEns}
-                    onChange={(e) => setBuilderEns(e.target.value)}
-                    placeholder="builder.eth"
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#D4D4D4]">
-                    Hedera Payout Account{" "}
-                    <span className="font-normal text-[#6E6E6E]">(optional)</span>
-                  </label>
-                  <input
-                    value={hederaPayTo}
-                    onChange={(e) => setHederaPayTo(e.target.value)}
-                    placeholder="0.0.512345"
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#D4D4D4]">
-                    HTTPS Agent Endpoint URL
-                  </label>
-                  <input
-                    required
-                    type="url"
-                    value={endpointUrl}
-                    onChange={(e) => setEndpointUrl(e.target.value)}
-                    placeholder="https://api.yourdomain.com/agent/run"
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
-                  />
-                </div>
-                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#D4D4D4]">
                     What does your agent do?
                   </label>
@@ -509,20 +794,34 @@ export function DirectoryView({
                     rows={2}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Simulates EVM bundle state transitions and flags slippage risks."
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
+                    placeholder="Finds high-intent B2B posts, filters decision-makers, and exports verified leads."
+                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-white focus:border-white focus:outline-none"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#D4D4D4]">
-                    Skills / Tags (comma-separated)
-                  </label>
-                  <input
-                    required
-                    value={tagsText}
-                    onChange={(e) => setTagsText(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
-                  />
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      Example Sample Input for Buyers
+                    </label>
+                    <input
+                      value={sampleInput}
+                      onChange={(e) => setSampleInput(e.target.value)}
+                      placeholder="Find 5 fintech founders asking about payroll APIs"
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#D4D4D4]">
+                      Skills / Tags (comma-separated)
+                    </label>
+                    <input
+                      required
+                      value={tagsText}
+                      onChange={(e) => setTagsText(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -536,7 +835,7 @@ export function DirectoryView({
                 <button
                   type="button"
                   onClick={() => setShowRegisterModal(false)}
-                  className="rounded-xl border border-[#282828] px-4 py-2 text-xs text-[#8E8E8E] hover:text-[#FFFFFF]"
+                  className="rounded-xl border border-[#282828] px-4 py-2 text-xs text-[#8E8E8E] hover:text-white"
                 >
                   Cancel
                 </button>
