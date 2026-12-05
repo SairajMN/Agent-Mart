@@ -310,6 +310,66 @@ export function buildHashScanTopicUrl(topicId: string | null): string | null {
   return `${hashScanBaseUrl}/topic/${encodeURIComponent(topicId)}`;
 }
 
+export interface MirrorHcsRecord {
+  sequenceNumber: number;
+  consensusTimestamp: string;
+  timestamp: string;
+  agentId: string;
+  revenue: number;
+  cost: number;
+  netProfit: number;
+  txId: string | null;
+}
+
+export async function fetchHcsTopicEntries(limit = 50): Promise<MirrorHcsRecord[]> {
+  const cfg = getConciergeHederaConfig();
+  if (!cfg.hcsTopicId) return [];
+
+  try {
+    const res = await fetch(
+      `${cfg.mirrorNodeBaseUrl}/api/v1/topics/${encodeURIComponent(cfg.hcsTopicId)}/messages?limit=${limit}&order=desc`,
+      { signal: AbortSignal.timeout(6_000), cache: "no-store" }
+    );
+    if (!res.ok) return [];
+
+    const data = (await res.json()) as {
+      messages?: Array<{
+        sequence_number?: number;
+        consensus_timestamp?: string;
+        message?: string;
+      }>;
+    };
+
+    const records: MirrorHcsRecord[] = [];
+    for (const msg of data.messages ?? []) {
+      if (!msg.message) continue;
+      try {
+        const decoded = JSON.parse(
+          Buffer.from(msg.message, "base64").toString("utf8")
+        ) as Partial<HcsPnlPayload>;
+        if (typeof decoded.revenue !== "number" || typeof decoded.netProfit !== "number") {
+          continue;
+        }
+        records.push({
+          sequenceNumber: msg.sequence_number ?? 0,
+          consensusTimestamp: msg.consensus_timestamp ?? "",
+          timestamp: decoded.timestamp || new Date().toISOString(),
+          agentId: decoded.agentId || "agent-risk-auditor",
+          revenue: decoded.revenue,
+          cost: decoded.cost ?? Number((decoded.revenue - decoded.netProfit).toFixed(4)),
+          netProfit: decoded.netProfit,
+          txId: decoded.txId ?? null,
+        });
+      } catch {
+        // Ignore malformed topic messages
+      }
+    }
+    return records;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchConciergeMirrorBalance(): Promise<{
   accountId: string | null;
   balanceHbar: number | null;
