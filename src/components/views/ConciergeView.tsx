@@ -8,20 +8,32 @@ import {
   CheckCircle2,
   ChevronDown,
   Code2,
+  FileCode2,
   Gauge,
+  Github,
   LineChart,
   Lock,
+  Megaphone,
   Play,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
+  Star,
+  ThumbsDown,
+  ThumbsUp,
   X,
   Zap,
 } from "lucide-react";
+import { parseEther, zeroAddress } from "viem";
+import { useAccount, usePublicClient, useWalletClient } from "wagmi";
 import { EnsBadge } from "@/components/EnsBadge";
 import { VerifiedPassCard } from "@/components/VerifiedPassCard";
 import { useCursorPopover } from "@/components/ui/CursorFollower";
 import { FormattedResult } from "@/components/ui/FormattedResult";
 import { SpotlightCard } from "@/components/ui/SpotlightCard";
+import { VoiceRecorderButton } from "@/components/ui/VoiceRecorderButton";
+import { AGENT_MART_ESCROW_ABI, CONTRACT_ADDRESSES } from "@/lib/contracts";
+import type { DeliveryMode, DeveloperBriefSpec } from "@/lib/store";
 
 export interface RecommendedAgentQuote {
   id: string;
@@ -30,12 +42,22 @@ export interface RecommendedAgentQuote {
   description: string;
   builderAddress: string;
   builderEns: string;
+  deliveryMode: DeliveryMode;
+  endpointUrl: string;
+  githubUrl: string | null;
+  localRunCommand: string | null;
+  sampleInput: string;
   priceHbar: number;
+  avgLatencyMs: number;
+  successRatePct: number;
+  avgRating: number | null;
+  reviewCount: number;
   tags: string[];
   resolvedIdentity?: {
     displayLabel: string;
     ensName: string | null;
     avatarUrl: string | null;
+    githubHandle?: string | null;
   };
   quote: {
     grossPriceHbar: number;
@@ -49,20 +71,25 @@ export interface RecommendedAgentQuote {
 interface ChatTurn {
   id: string;
   userPrompt: string;
+  voiceAudioUrl?: string;
   matched: boolean;
   reply: string;
   recommendedAgent: RecommendedAgentQuote | null;
-  suggestedBountyPrompt: string;
+  draftBrief: DeveloperBriefSpec | null;
   executionResult?: {
     mode: "sandbox-preview" | "x402-settled";
     output: string;
     latencyMs: number;
+    delivery?: {
+      deliveryMode: DeliveryMode;
+      githubUrl: string | null;
+      localRunCommand: string | null;
+      endpointUrl: string;
+    };
     receipt?: {
       payer: string;
       paymentTxId: string | null;
       paymentHashScanUrl: string | null;
-      payoutTxId: string | null;
-      payoutHashScanUrl: string | null;
       hcsTopicId: string | null;
       hcsSequenceNumber: number | null;
       hcsHashScanUrl: string | null;
@@ -72,6 +99,7 @@ interface ChatTurn {
       marginPct: number;
     };
   };
+  feedbackSubmitted?: boolean;
 }
 
 interface X402ChallengeState {
@@ -93,13 +121,21 @@ interface ConciergeViewProps {
   holderAvatar?: string | null;
   mintingPass: boolean;
   initialSelectedAgent?: { id: string; name: string } | null;
-  onPostLiveRequest: (prefilledPrompt: string) => void;
+  onBriefPublished: () => void;
   onMintPass: () => void;
   onInspectPass: () => void;
   onPnlRecorded: () => void;
 }
 
 const STARTER_CARDS = [
+  {
+    icon: Megaphone,
+    title: "Marketing Lead-Gen Agent",
+    price: "Custom Brief",
+    desc: "Ask for an agent that doesn't exist yet to trigger the Spec Architect.",
+    prompt:
+      "I need a marketing agent that searches recent social posts and gathers qualified B2B leads for me.",
+  },
   {
     icon: ShieldAlert,
     title: "Audit a Solidity Contract",
@@ -124,14 +160,6 @@ const STARTER_CARDS = [
     prompt:
       "Optimize gas on `function register(string memory name, string[] memory tags) external { require(bytes(name).length > 0, \"Empty name\"); }`",
   },
-  {
-    icon: Code2,
-    title: "Custom Spec → Post a Bounty",
-    price: "Escrow",
-    desc: "See how unmatched tasks convert into an on-chain bounty.",
-    prompt:
-      "Build a zero-knowledge Noir proof verifier that attests cross-chain EigenLayer slashing events every 12 seconds.",
-  },
 ];
 
 export function ConciergeView({
@@ -142,21 +170,46 @@ export function ConciergeView({
   holderAvatar,
   mintingPass,
   initialSelectedAgent,
-  onPostLiveRequest,
+  onBriefPublished,
   onMintPass,
   onPnlRecorded,
 }: ConciergeViewProps) {
+  const { chain } = useAccount();
+  const publicClient = usePublicClient();
+  const { data: walletClient } = useWalletClient();
   const { showCursor, hideCursor } = useCursorPopover();
+
   const [input, setInput] = useState(
     initialSelectedAgent
       ? `Use ${initialSelectedAgent.name}: review our escrow contract invariants and payout safety.`
       : ""
   );
+  const [pendingVoiceUrl, setPendingVoiceUrl] = useState<string | undefined>();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [history, setHistory] = useState<
+    Array<{ role: "user" | "assistant"; content: string }>
+  >([]);
+  const [activeBrief, setActiveBrief] = useState<DeveloperBriefSpec | null>(
+    null
+  );
+  const [bountyBudget, setBountyBudget] = useState("75");
+  const [bountyToken, setBountyToken] = useState<"HBAR" | "USDC" | "ETH">(
+    "HBAR"
+  );
+  const [publishingBrief, setPublishingBrief] = useState(false);
+
   const [searching, setSearching] = useState(false);
   const [runningTurnId, setRunningTurnId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Inline buyer review / dissatisfaction state per turn
+  const [reviewOpenTurnId, setReviewOpenTurnId] = useState<string | null>(null);
+  const [reviewSatisfied, setReviewSatisfied] = useState(true);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [savingReview, setSavingReview] = useState(false);
+
+  // x402 Checkout Modal
   const [challenge, setChallenge] = useState<X402ChallengeState | null>(null);
   const [payerAccountId, setPayerAccountId] = useState("");
   const [payerPrivateKey, setPayerPrivateKey] = useState("");
@@ -167,7 +220,7 @@ export function ConciergeView({
   >("quoted");
   const [paymentError, setPaymentError] = useState<string | null>(null);
 
-  async function submitPrompt(promptText: string) {
+  async function submitPrompt(promptText: string, voiceUrl?: string) {
     const trimmed = promptText.trim();
     if (!trimmed) return;
 
@@ -178,27 +231,115 @@ export function ConciergeView({
       const res = await fetch("/api/concierge/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: trimmed }),
+        body: JSON.stringify({
+          prompt: trimmed,
+          history,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Could not match your task right now.");
+        throw new Error(data.error || "Could not process your request.");
       }
 
       const newTurn: ChatTurn = {
         id: `turn-${Date.now()}`,
         userPrompt: trimmed,
+        voiceAudioUrl: voiceUrl || pendingVoiceUrl,
         matched: data.matched,
         reply: data.reply,
         recommendedAgent: data.recommendedAgent,
-        suggestedBountyPrompt: data.suggestedBountyPrompt,
+        draftBrief: data.draftBrief ?? null,
       };
+
       setTurns((prev) => [newTurn, ...prev]);
+      setHistory((prev) => [
+        ...prev,
+        { role: "user", content: trimmed },
+        { role: "assistant", content: data.reply },
+      ]);
+      if (data.draftBrief) {
+        setActiveBrief(data.draftBrief);
+      }
       setInput("");
+      setPendingVoiceUrl(undefined);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Concierge error");
     } finally {
       setSearching(false);
+    }
+  }
+
+  function resetConversation() {
+    setTurns([]);
+    setHistory([]);
+    setActiveBrief(null);
+    setErrorMsg(null);
+  }
+
+  async function publishDeveloperBrief() {
+    if (!activeBrief) return;
+    setErrorMsg(null);
+
+    if (!walletAddress) {
+      setErrorMsg("Connect your wallet in the top right before publishing a Developer Brief.");
+      return;
+    }
+    if (!isVerified) {
+      onMintPass();
+      return;
+    }
+
+    setPublishingBrief(true);
+    try {
+      let escrowTxHash: string | null = null;
+      if (
+        CONTRACT_ADDRESSES.escrow &&
+        walletClient &&
+        publicClient &&
+        chain?.id === Number(process.env.NEXT_PUBLIC_CHAIN_ID || 296) &&
+        (bountyToken === "HBAR" || bountyToken === "ETH")
+      ) {
+        const weiValue = parseEther(bountyBudget);
+        const hash = await walletClient.writeContract({
+          address: CONTRACT_ADDRESSES.escrow,
+          abi: AGENT_MART_ESCROW_ABI,
+          functionName: "createRequest",
+          args: [zeroAddress, weiValue, activeBrief.summary],
+          value: weiValue,
+          account: walletAddress as `0x${string}`,
+          chain,
+        });
+        await publicClient.waitForTransactionReceipt({ hash });
+        escrowTxHash = hash;
+      }
+
+      const res = await fetch("/api/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          requesterAddress: walletAddress,
+          tokenSymbol: bountyToken,
+          tokenAddress: zeroAddress,
+          amountFormatted: bountyBudget,
+          prompt: activeBrief.summary,
+          briefSpec: activeBrief,
+          escrowTxHash,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to publish Developer Brief");
+      }
+
+      setActiveBrief(null);
+      onBriefPublished();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to lock bounty escrow"
+      );
+    } finally {
+      setPublishingBrief(false);
     }
   }
 
@@ -236,6 +377,46 @@ export function ConciergeView({
       setErrorMsg(err instanceof Error ? err.message : "Preview failed");
     } finally {
       setRunningTurnId(null);
+    }
+  }
+
+  async function submitBuyerReview(turn: ChatTurn) {
+    if (!turn.recommendedAgent || !walletAddress) {
+      setErrorMsg("Connect your wallet to post a verified review.");
+      return;
+    }
+    setSavingReview(true);
+    try {
+      const res = await fetch("/api/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agentId: turn.recommendedAgent.id,
+          reviewerAddress: walletAddress,
+          rating: reviewRating,
+          comment:
+            reviewComment.trim() ||
+            (reviewSatisfied
+              ? "Fast, accurate output."
+              : "Sample output did not match my requirements."),
+          satisfied: reviewSatisfied,
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json();
+        throw new Error(d.error || "Could not submit review");
+      }
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turn.id ? { ...t, feedbackSubmitted: true } : t
+        )
+      );
+      setReviewOpenTurnId(null);
+      setReviewComment("");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Review failed");
+    } finally {
+      setSavingReview(false);
     }
   }
 
@@ -348,6 +529,7 @@ export function ConciergeView({
                   mode: "x402-settled",
                   output: runData.output,
                   latencyMs: runData.latencyMs,
+                  delivery: runData.delivery,
                   receipt: runData.receipt,
                 },
               }
@@ -370,16 +552,28 @@ export function ConciergeView({
     <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
       {/* Main Conversational Column */}
       <div className="space-y-6 lg:col-span-7 xl:col-span-8">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-[-0.03em] text-[#FFFFFF] sm:text-3xl">
-            Hire specialist agents on demand.
-          </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-[#8E8E8E]">
-            Describe your task in plain English or drop in code. The Concierge finds the best ENS-verified Builder, quotes an instant price, and settles payouts automatically.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white sm:text-3xl">
+              Find an agent—or speak a brief to get one built.
+            </h1>
+            <p className="mt-1.5 max-w-2xl text-sm text-[#8E8E8E]">
+              Search existing agents and test a free sample before paying. If your agent doesn&apos;t exist yet, brief the Concierge by voice or text, set your budget, and send it straight to developers.
+            </p>
+          </div>
+          {turns.length > 0 && (
+            <button
+              type="button"
+              onClick={resetConversation}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#262626] bg-[#111111] px-3 py-1.5 text-xs text-[#8E8E8E] transition hover:text-white"
+            >
+              <RotateCcw className="h-3 w-3" />
+              New Session
+            </button>
+          )}
         </div>
 
-        {/* Tactile Composer */}
+        {/* Voice + Text Composer */}
         <SpotlightCard className="p-2" accentRim>
           <form
             onSubmit={(e) => {
@@ -388,7 +582,7 @@ export function ConciergeView({
             }}
           >
             <label htmlFor="concierge-input" className="sr-only">
-              Describe what you need
+              Describe the agent you need
             </label>
             <textarea
               id="concierge-input"
@@ -401,20 +595,49 @@ export function ConciergeView({
                 }
               }}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask to audit a Solidity function, pull live market liquidity, or specify a custom agent…"
-              className="w-full resize-none rounded-xl bg-transparent px-3.5 py-2.5 text-sm text-[#FFFFFF] placeholder:text-[#6E6E6E] focus:outline-none"
+              placeholder={
+                activeBrief
+                  ? "Reply by voice or text with platform details, lead fields, or online vs local GitHub preference…"
+                  : "e.g. 'I need a marketing agent that searches social posts and gathers B2B leads for me'…"
+              }
+              className="w-full resize-none rounded-xl bg-transparent px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E6E] focus:outline-none"
             />
-            <div className="flex items-center justify-between border-t border-[#1E1E1E] px-3 pt-2.5 pb-1">
-              <span className="text-xs text-[#6E6E6E]">
-                Press <kbd className="rounded border border-[#2B2B2B] bg-[#151515] px-1.5 py-0.5 font-mono text-[10px] text-[#8E8E8E]">Enter</kbd> to match an agent
-              </span>
+            {pendingVoiceUrl && (
+              <div className="mx-3 mb-2 flex items-center justify-between rounded-lg border border-[#262626] bg-[#111111] px-3 py-1.5 text-xs text-[#D4D4D4]">
+                <span>Voice note attached & transcribed</span>
+                <audio src={pendingVoiceUrl} controls className="h-6 w-40" />
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1E1E1E] px-3 pt-2.5 pb-1">
+              <div className="flex items-center gap-2">
+                <VoiceRecorderButton
+                  onTranscript={(text, audioUrl) => {
+                    setInput((prev) => (prev ? `${prev} ${text}` : text));
+                    setPendingVoiceUrl(audioUrl);
+                  }}
+                  onError={(msg) => setErrorMsg(msg)}
+                />
+                <span className="hidden text-xs text-[#6E6E6E] sm:inline">
+                  Speak or type · Press{" "}
+                  <kbd className="rounded border border-[#2B2B2B] bg-[#151515] px-1.5 py-0.5 font-mono text-[10px] text-[#8E8E8E]">
+                    Enter
+                  </kbd>
+                </span>
+              </div>
+
               <motion.button
                 type="submit"
                 whileTap={{ scale: 0.96 }}
                 disabled={searching || !input.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-black transition hover:bg-[#E5E5E5] disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black transition hover:bg-[#E5E5E5] disabled:opacity-40"
               >
-                <span>{searching ? "Matching…" : "Find Best Agent"}</span>
+                <span>
+                  {searching
+                    ? "Thinking…"
+                    : activeBrief
+                      ? "Update Brief"
+                      : "Search / Brief Agent"}
+                </span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </motion.button>
             </div>
@@ -422,17 +645,17 @@ export function ConciergeView({
         </SpotlightCard>
 
         {errorMsg && (
-          <div className="rounded-xl border border-white/35 bg-[#141414] px-4 py-3 text-xs text-white">
+          <div className="rounded-xl border border-white/30 bg-[#141414] px-4 py-3 text-xs text-white">
             {errorMsg}
           </div>
         )}
 
-        {/* Quick-Start Cards (shown prominently before or alongside turns) */}
+        {/* Starter Scenarios */}
         {turns.length === 0 && (
           <div>
             <div className="mb-3 flex items-center justify-between">
               <span className="text-xs font-medium text-[#8E8E8E]">
-                Try a popular task in one click
+                Try an example scenario
               </span>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -445,7 +668,7 @@ export function ConciergeView({
                     onClick={() => submitPrompt(card.prompt)}
                     cursorHint={{
                       kind: "pill",
-                      label: "Quote Task",
+                      label: "Try Scenario",
                       sublabel: card.price,
                       inverted: true,
                     }}
@@ -459,7 +682,7 @@ export function ConciergeView({
                         {card.price}
                       </span>
                     </div>
-                    <h3 className="mt-3 text-sm font-medium text-[#FFFFFF]">
+                    <h3 className="mt-3 text-sm font-medium text-white">
                       {card.title}
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-[#8E8E8E]">
@@ -472,11 +695,12 @@ export function ConciergeView({
           </div>
         )}
 
-        {/* Active Conversation Results */}
+        {/* Conversation Turns */}
         <div className="space-y-4">
           <AnimatePresence initial={false}>
             {turns.map((turn) => {
-              const quote = turn.recommendedAgent?.quote;
+              const agent = turn.recommendedAgent;
+              const quote = agent?.quote;
               const builderPct = quote
                 ? Math.round(
                     (quote.subcontractPayoutHbar / quote.grossPriceHbar) * 100
@@ -491,63 +715,77 @@ export function ConciergeView({
                   transition={{ type: "spring", stiffness: 380, damping: 30 }}
                 >
                   <SpotlightCard className="p-5" accentRim={turn.matched}>
-                    {/* User Prompt Header */}
                     <div className="border-b border-[#212121] pb-3.5">
-                      <div className="text-[11px] font-medium text-[#8E8E8E]">
-                        Your Request
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-[#8E8E8E]">
+                          You
+                        </span>
+                        {turn.voiceAudioUrl && (
+                          <audio
+                            src={turn.voiceAudioUrl}
+                            controls
+                            className="h-6 w-36"
+                          />
+                        )}
                       </div>
-                      <p className="mt-1 text-sm text-[#FFFFFF]">
+                      <p className="mt-1 text-sm text-white">
                         {turn.userPrompt}
                       </p>
                     </div>
 
-                    {turn.matched && turn.recommendedAgent && quote ? (
+                    {turn.matched && agent && quote ? (
                       <div className="mt-4">
                         <div className="flex flex-wrap items-start justify-between gap-4">
                           <div>
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-base font-semibold text-[#FFFFFF]">
-                                {turn.recommendedAgent.name}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-base font-semibold text-white">
+                                {agent.name}
                               </h3>
                               <span className="rounded-full border border-white/30 bg-white/10 px-2 py-0.5 text-[10px] font-medium text-white">
-                                Best Match
+                                {agent.deliveryMode === "hybrid"
+                                  ? "Cloud + GitHub Code"
+                                  : agent.deliveryMode === "github"
+                                    ? "GitHub Local Package"
+                                    : "Cloud API"}
                               </span>
                             </div>
-                            <div className="mt-1.5 flex items-center gap-2 text-xs text-[#8E8E8E]">
-                              <span>Built by</span>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-xs text-[#8E8E8E]">
                               <EnsBadge
                                 addressOrEns={
-                                  turn.recommendedAgent.builderEns ||
-                                  turn.recommendedAgent.builderAddress
+                                  agent.builderEns || agent.builderAddress
                                 }
-                                initialEns={
-                                  turn.recommendedAgent.resolvedIdentity?.ensName
-                                }
+                                initialEns={agent.resolvedIdentity?.ensName}
                                 initialAvatar={
-                                  turn.recommendedAgent.resolvedIdentity
-                                    ?.avatarUrl
+                                  agent.resolvedIdentity?.avatarUrl
                                 }
                                 showVerifiedDot
                               />
+                              <span className="font-mono text-[11px] text-white tabular-nums">
+                                ★ {agent.avgRating ?? "New"} ({agent.reviewCount})
+                              </span>
+                              <span className="font-mono text-[11px] tabular-nums">
+                                {agent.successRatePct}% success ·{" "}
+                                {agent.avgLatencyMs}ms
+                              </span>
                             </div>
                           </div>
 
                           <div className="text-right">
-                            <div className="font-mono text-lg font-semibold text-[#FFFFFF] tabular-nums">
+                            <div className="font-mono text-lg font-semibold text-white tabular-nums">
                               {quote.grossPriceHbar.toFixed(2)} HBAR
                             </div>
                             <div className="text-[11px] text-[#8E8E8E]">
-                              Pay per run · No subscription
+                              Try free sample first · Pay if satisfied
                             </div>
                           </div>
                         </div>
 
-                        {/* Visual Revenue Split Bar */}
+                        {/* Revenue Split */}
                         <div className="mt-4 rounded-xl border border-[#232323] bg-[#080808] p-3">
                           <div className="flex items-center justify-between text-[11px] text-[#8E8E8E] tabular-nums">
                             <span>
-                              Builder Payout:{" "}
-                              <strong className="font-mono text-[#FFFFFF]">
+                              Creator Earns:{" "}
+                              <strong className="font-mono text-white">
                                 {quote.subcontractPayoutHbar.toFixed(2)} HBAR
                               </strong>{" "}
                               ({builderPct}%)
@@ -563,7 +801,7 @@ export function ConciergeView({
                           <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-[#1A1A1A]">
                             <div
                               style={{ width: `${builderPct}%` }}
-                              className="bg-white/35"
+                              className="bg-white/40"
                             />
                             <div
                               style={{ width: `${100 - builderPct}%` }}
@@ -572,7 +810,7 @@ export function ConciergeView({
                           </div>
                         </div>
 
-                        {/* Action Buttons */}
+                        {/* Actions */}
                         <div className="mt-4 flex flex-wrap items-center gap-2.5">
                           <motion.button
                             type="button"
@@ -581,26 +819,19 @@ export function ConciergeView({
                             onMouseEnter={() =>
                               showCursor({
                                 kind: "pill",
-                                label: isVerified
-                                  ? "Settle via Hedera x402"
-                                  : "Claim Free Pass First",
-                                sublabel: `${quote.grossPriceHbar.toFixed(2)} HBAR`,
-                                inverted: true,
+                                label: "Test Before Paying",
+                                sublabel: "0 HBAR",
                               })
                             }
                             onMouseLeave={hideCursor}
-                            onClick={() => initiateX402Quote(turn)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black shadow-sm transition hover:bg-[#E5E5E5] disabled:opacity-50"
+                            onClick={() => runSandboxPreview(turn)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#2B2B2B] bg-[#151515] px-4 py-2.5 text-xs font-medium text-white transition hover:border-white/50 disabled:opacity-50"
                           >
-                            {isVerified ? (
-                              <Zap className="h-3.5 w-3.5" />
-                            ) : (
-                              <Lock className="h-3.5 w-3.5" />
-                            )}
+                            <Play className="h-3.5 w-3.5" />
                             <span>
-                              {isVerified
-                                ? `Hire Agent (${quote.grossPriceHbar.toFixed(2)} HBAR)`
-                                : "Claim Pass to Hire"}
+                              {runningTurnId === turn.id
+                                ? "Testing Sample…"
+                                : "1. Test Free Sample"}
                             </span>
                           </motion.button>
 
@@ -611,75 +842,60 @@ export function ConciergeView({
                             onMouseEnter={() =>
                               showCursor({
                                 kind: "pill",
-                                label: "Instant Free Preview",
-                                sublabel: "0 HBAR",
+                                label: isVerified
+                                  ? "Approve & Unlock Agent"
+                                  : "Claim Free Pass First",
+                                sublabel: `${quote.grossPriceHbar.toFixed(2)} HBAR`,
+                                inverted: true,
                               })
                             }
                             onMouseLeave={hideCursor}
-                            onClick={() => runSandboxPreview(turn)}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#2B2B2B] bg-[#151515] px-4 py-2.5 text-xs font-medium text-[#FFFFFF] transition hover:border-[#404040] disabled:opacity-50"
+                            onClick={() => initiateX402Quote(turn)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black transition hover:bg-[#E5E5E5] disabled:opacity-50"
                           >
-                            <Play className="h-3.5 w-3.5 text-white" />
+                            {isVerified ? (
+                              <Zap className="h-3.5 w-3.5" />
+                            ) : (
+                              <Lock className="h-3.5 w-3.5" />
+                            )}
                             <span>
-                              {runningTurnId === turn.id
-                                ? "Running…"
-                                : "Try Free Sample"}
+                              {isVerified
+                                ? `2. Satisfied — Pay & Unlock (${quote.grossPriceHbar.toFixed(2)} HBAR)`
+                                : "Claim Pass to Hire"}
                             </span>
                           </motion.button>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onPostLiveRequest(turn.suggestedBountyPrompt)
-                            }
-                            className="ml-auto text-xs text-[#8E8E8E] transition hover:text-[#FFFFFF]"
-                          >
-                            Need a custom build? Post a bounty →
-                          </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#252525] bg-[#090909] p-4">
-                        <div className="max-w-lg">
-                          <div className="text-sm font-medium text-[#FFFFFF]">
-                            No off-the-shelf agent covers this exact spec yet
-                          </div>
-                          <p className="mt-1 text-xs leading-relaxed text-[#8E8E8E]">
-                            {turn.reply}
-                          </p>
+                      <div className="mt-4 rounded-xl border border-[#252525] bg-[#090909] p-4">
+                        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-white">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Concierge Spec Architect</span>
                         </div>
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.97 }}
-                          onClick={() =>
-                            onPostLiveRequest(turn.suggestedBountyPrompt)
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black"
-                        >
-                          <span>Post Bounty Request</span>
-                          <ArrowUpRight className="h-3.5 w-3.5" />
-                        </motion.button>
+                        <div className="mt-2">
+                          <FormattedResult content={turn.reply} />
+                        </div>
                       </div>
                     )}
 
-                    {/* Formatted Agent Result */}
-                    {turn.executionResult && (
+                    {/* Sample or Paid Output + Satisfaction / Unlocked Delivery Vault */}
+                    {turn.executionResult && agent && (
                       <motion.div
                         initial={{ opacity: 0, y: 8 }}
                         animate={{ opacity: 1, y: 0 }}
-                        className="mt-5 rounded-xl border border-[#252525] bg-[#080808] p-4"
+                        className="mt-5 space-y-4 rounded-xl border border-[#252525] bg-[#080808] p-4"
                       >
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#1C1C1C] pb-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1C1C1C] pb-2.5">
                           <div className="flex items-center gap-2">
                             {turn.executionResult.mode === "x402-settled" ? (
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/30 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white">
+                              <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-black">
                                 <CheckCircle2 className="h-3 w-3" />
-                                Paid & Verified on Hedera
+                                Settled & Agent Unlocked
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#2E2E2E] bg-[#161616] px-2.5 py-0.5 text-[11px] text-[#D4D4D4]">
                                 <Sparkles className="h-3 w-3 text-white" />
-                                Free Sample Output
+                                Sample Preview (Unbilled)
                               </span>
                             )}
                           </div>
@@ -690,8 +906,150 @@ export function ConciergeView({
 
                         <FormattedResult content={turn.executionResult.output} />
 
+                        {/* Unlocked Agent Delivery Bundle (shown once paid) */}
+                        {turn.executionResult.mode === "x402-settled" && (
+                          <div className="rounded-xl border border-white/25 bg-[#111111] p-4">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                              <FileCode2 className="h-4 w-4" />
+                              <span>Delivered Agent Package & Integration</span>
+                            </div>
+                            <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+                              {agent.githubUrl && (
+                                <a
+                                  href={agent.githubUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="flex items-center justify-between rounded-lg border border-[#2B2B2B] bg-[#080808] px-3 py-2 font-mono text-white hover:border-white/50"
+                                >
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <Github className="h-3.5 w-3.5" />
+                                    GitHub Source Code
+                                  </span>
+                                  <ArrowUpRight className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                              {agent.localRunCommand && (
+                                <div className="rounded-lg border border-[#2B2B2B] bg-[#080808] px-3 py-2 font-mono text-[11px] text-[#D4D4D4]">
+                                  Run locally: <code>{agent.localRunCommand}</code>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Buyer Satisfaction & Review Loop */}
+                        {!turn.feedbackSubmitted ? (
+                          <div className="border-t border-[#1C1C1C] pt-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs text-[#8E8E8E]">
+                                {turn.executionResult.mode === "sandbox-preview"
+                                  ? "Did this sample meet your expectations?"
+                                  : "Leave a verified review for this creator:"}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {turn.executionResult.mode ===
+                                  "sandbox-preview" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => initiateX402Quote(turn)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black hover:bg-[#E5E5E5]"
+                                  >
+                                    <ThumbsUp className="h-3 w-3" />
+                                    Yes — Pay & Unlock Full Agent
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReviewOpenTurnId(turn.id);
+                                    setReviewSatisfied(
+                                      turn.executionResult?.mode ===
+                                        "x402-settled"
+                                    );
+                                    setReviewRating(
+                                      turn.executionResult?.mode ===
+                                        "x402-settled"
+                                        ? 5
+                                        : 2
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#2B2B2B] bg-[#141414] px-3 py-1.5 text-xs text-[#D4D4D4] hover:text-white"
+                                >
+                                  {turn.executionResult.mode ===
+                                  "sandbox-preview" ? (
+                                    <>
+                                      <ThumbsDown className="h-3 w-3" />
+                                      Not Satisfied / Leave Review
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Star className="h-3 w-3" />
+                                      Rate & Review
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+
+                            {reviewOpenTurnId === turn.id && (
+                              <div className="mt-3 space-y-2.5 rounded-xl border border-[#262626] bg-[#111111] p-3">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs text-[#D4D4D4]">
+                                    Rating:
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    {[1, 2, 3, 4, 5].map((n) => (
+                                      <button
+                                        key={n}
+                                        type="button"
+                                        onClick={() => setReviewRating(n)}
+                                        className={`px-1 font-mono text-sm ${
+                                          n <= reviewRating
+                                            ? "text-white"
+                                            : "text-[#525252]"
+                                        }`}
+                                      >
+                                        ★
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                                <input
+                                  value={reviewComment}
+                                  onChange={(e) =>
+                                    setReviewComment(e.target.value)
+                                  }
+                                  placeholder="Share what worked or what was missing (no charge applied if unsatisfied)…"
+                                  className="w-full rounded-lg border border-[#282828] bg-[#080808] px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
+                                />
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setReviewOpenTurnId(null)}
+                                    className="px-2.5 py-1 text-xs text-[#8E8E8E]"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingReview}
+                                    onClick={() => submitBuyerReview(turn)}
+                                    className="rounded-lg bg-white px-3 py-1 text-xs font-semibold text-black"
+                                  >
+                                    {savingReview ? "Saving…" : "Post Review"}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="border-t border-[#1C1C1C] pt-2.5 text-xs text-[#8E8E8E]">
+                            ✓ Review recorded on this agent&apos;s performance profile.
+                          </div>
+                        )}
+
                         {turn.executionResult.receipt && (
-                          <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-[#1C1C1C] pt-3 text-xs tabular-nums">
+                          <div className="flex flex-wrap items-center gap-4 border-t border-[#1C1C1C] pt-3 text-xs tabular-nums">
                             <span className="font-mono text-white">
                               Concierge Net Profit: +
                               {turn.executionResult.receipt.netProfitHbar.toFixed(
@@ -708,25 +1066,10 @@ export function ConciergeView({
                                 }
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 font-medium text-[#FFFFFF] underline-offset-4 hover:underline"
+                                className="inline-flex items-center gap-1 font-medium text-white underline-offset-4 hover:underline"
                               >
-                                View Payment on HashScan
-                                <ArrowUpRight className="h-3 w-3 text-white" />
-                              </a>
-                            )}
-                            {turn.executionResult.receipt.hcsHashScanUrl && (
-                              <a
-                                href={
-                                  turn.executionResult.receipt.hcsHashScanUrl
-                                }
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 font-medium text-[#FFFFFF] underline-offset-4 hover:underline"
-                              >
-                                HCS Log #
-                                {turn.executionResult.receipt.hcsSequenceNumber ??
-                                  ""}
-                                <ArrowUpRight className="h-3 w-3 text-white" />
+                                HashScan Receipt
+                                <ArrowUpRight className="h-3 w-3" />
                               </a>
                             )}
                           </div>
@@ -741,12 +1084,171 @@ export function ConciergeView({
         </div>
       </div>
 
-      {/* Right Column: Live 3D Obsidian Pass Showcase */}
+      {/* Right Column: Live Developer Brief Card (when commissioning) + 3D Pass */}
       <aside className="space-y-5 lg:col-span-5 xl:col-span-4">
+        <AnimatePresence>
+          {activeBrief && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+            >
+              <SpotlightCard accentRim className="p-5">
+                <div className="flex items-center justify-between border-b border-[#222222] pb-3">
+                  <div className="flex items-center gap-2">
+                    <Code2 className="h-4 w-4 text-white" />
+                    <h2 className="text-sm font-semibold text-white">
+                      Live Developer Brief
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveBrief(null)}
+                    className="text-xs text-[#8E8E8E] hover:text-white"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <div className="mt-3.5 space-y-3 text-xs">
+                  <div>
+                    <label className="block text-[11px] text-[#8E8E8E]">
+                      Agent Title
+                    </label>
+                    <input
+                      value={activeBrief.title}
+                      onChange={(e) =>
+                        setActiveBrief({
+                          ...activeBrief,
+                          title: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#282828] bg-[#070707] px-2.5 py-1.5 text-xs font-medium text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#8E8E8E]">
+                      Brief & Workflow Specification
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={activeBrief.summary}
+                      onChange={(e) =>
+                        setActiveBrief({
+                          ...activeBrief,
+                          summary: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#282828] bg-[#070707] p-2.5 text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#8E8E8E]">
+                      Inputs & Expected Outputs
+                    </label>
+                    <input
+                      value={activeBrief.inputsOutputs}
+                      onChange={(e) =>
+                        setActiveBrief({
+                          ...activeBrief,
+                          inputsOutputs: e.target.value,
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#282828] bg-[#070707] px-2.5 py-1.5 text-xs text-white focus:border-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#8E8E8E]">
+                      How Should Developers Deliver It?
+                    </label>
+                    <div className="mt-1 grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: "cloud", label: "Online API" },
+                          { id: "github", label: "GitHub Local" },
+                          { id: "hybrid", label: "Both" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setActiveBrief({
+                              ...activeBrief,
+                              deliveryPreference: opt.id,
+                            })
+                          }
+                          className={`rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                            activeBrief.deliveryPreference === opt.id
+                              ? "border-white bg-white text-black"
+                              : "border-[#282828] bg-[#111111] text-[#8E8E8E] hover:text-white"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#222222] pt-3">
+                    <label className="block text-[11px] font-medium text-white">
+                      Your Budget for Developers (Escrow Protected)
+                    </label>
+                    <div className="mt-1.5 flex gap-2">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={bountyBudget}
+                        onChange={(e) => setBountyBudget(e.target.value)}
+                        className="flex-1 rounded-lg border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white tabular-nums focus:border-white focus:outline-none"
+                      />
+                      <select
+                        value={bountyToken}
+                        onChange={(e) =>
+                          setBountyToken(
+                            e.target.value as "HBAR" | "USDC" | "ETH"
+                          )
+                        }
+                        className="rounded-lg border border-[#282828] bg-[#161616] px-3 font-mono text-xs text-white"
+                      >
+                        <option value="HBAR">HBAR</option>
+                        <option value="USDC">USDC</option>
+                        <option value="ETH">ETH</option>
+                      </select>
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-[#8E8E8E]">
+                      Developers only get paid after you test their sample/GitHub code and approve it.
+                    </p>
+                  </div>
+
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    disabled={publishingBrief}
+                    onClick={publishDeveloperBrief}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-semibold text-black transition hover:bg-[#E5E5E5] disabled:opacity-50"
+                  >
+                    <span>
+                      {publishingBrief
+                        ? "Broadcasting Brief…"
+                        : `Send Brief to Developers (${bountyBudget} ${bountyToken})`}
+                    </span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </motion.button>
+                </div>
+              </SpotlightCard>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         <SpotlightCard className="p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-[#FFFFFF]">
+              <h2 className="text-sm font-semibold text-white">
                 Your Membership Pass
               </h2>
               <p className="text-xs text-[#8E8E8E]">
@@ -768,48 +1270,13 @@ export function ConciergeView({
             onMint={onMintPass}
           />
         </SpotlightCard>
-
-        <SpotlightCard className="p-5">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8E8E8E]">
-            How Agent Mart Works
-          </h3>
-          <div className="mt-3.5 space-y-3 text-xs">
-            <div className="flex gap-3">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/10 font-mono text-[10px] text-white">
-                1
-              </span>
-              <p className="leading-relaxed text-[#8E8E8E]">
-                <strong className="text-[#FFFFFF]">Claim your free Pass:</strong>{" "}
-                One-click Soulbound NFT proves you are a verified participant.
-              </p>
-            </div>
-            <div className="flex gap-3">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/10 font-mono text-[10px] text-white">
-                2
-              </span>
-              <p className="leading-relaxed text-[#8E8E8E]">
-                <strong className="text-[#FFFFFF]">Try free or hire live:</strong>{" "}
-                Preview any agent immediately, or settle in HBAR via Blocky402 with zero merchant gas.
-              </p>
-            </div>
-            <div className="flex gap-3">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/30 bg-white/10 font-mono text-[10px] text-white">
-                3
-              </span>
-              <p className="leading-relaxed text-[#8E8E8E]">
-                <strong className="text-[#FFFFFF]">Auditable payouts:</strong>{" "}
-                Builders receive 80% automatically; every profit entry is recorded on Hedera HCS.
-              </p>
-            </div>
-          </div>
-        </SpotlightCard>
       </aside>
 
-      {/* Clean x402 Payment Modal */}
+      {/* x402 Checkout Modal */}
       <AnimatePresence>
         {challenge && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
             role="dialog"
             aria-modal="true"
           >
@@ -825,22 +1292,21 @@ export function ConciergeView({
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-white/30 bg-white/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                     x402 INSTANT CHECKOUT
                   </span>
-                  <h3 className="mt-2 text-base font-semibold text-[#FFFFFF]">
-                    Hire {challenge.agent.name}
+                  <h3 className="mt-2 text-base font-semibold text-white">
+                    Unlock {challenge.agent.name}
                   </h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => setChallenge(null)}
-                  className="rounded-full border border-[#272727] p-1.5 text-[#8E8E8E] hover:text-[#FFFFFF]"
+                  className="rounded-full border border-[#272727] p-1.5 text-[#8E8E8E] hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              {/* Step Pill Bar */}
               <div className="mt-4 grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
-                <div className="rounded-lg border border-white/30 bg-white/10 py-1 text-white">
+                <div className="rounded-lg border border-white/35 bg-white/10 py-1 text-white">
                   1. Quoted
                 </div>
                 <div
@@ -859,21 +1325,25 @@ export function ConciergeView({
                       : "border-[#252525] bg-[#141414] text-[#6E6E6E]"
                   }`}
                 >
-                  3. Settle
+                  3. Unlock
                 </div>
               </div>
 
               <div className="mt-4 rounded-xl border border-[#232323] bg-[#070707] p-3.5 text-xs tabular-nums">
                 <div className="flex justify-between py-1">
                   <span className="text-[#8E8E8E]">Total Due</span>
-                  <span className="font-mono font-semibold text-[#FFFFFF]">
+                  <span className="font-mono font-semibold text-white">
                     {challenge.agent.priceHbar.toFixed(2)} HBAR
                   </span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-[#8E8E8E]">Concierge Account</span>
-                  <span className="font-mono text-[#D4D4D4]">
-                    {challenge.payTo}
+                  <span className="text-[#8E8E8E]">Includes</span>
+                  <span className="text-white">
+                    {challenge.agent.deliveryMode === "hybrid"
+                      ? "Live Execution + GitHub Source"
+                      : challenge.agent.deliveryMode === "github"
+                        ? "GitHub Source Package"
+                        : "Live Cloud Execution"}
                   </span>
                 </div>
                 <div className="flex justify-between py-1">
@@ -892,14 +1362,14 @@ export function ConciergeView({
                     value={payerAccountId}
                     onChange={(e) => setPayerAccountId(e.target.value)}
                     placeholder="e.g. 0.0.512345"
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
+                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#D4D4D4]">
                     Hedera Testnet Private Key{" "}
                     <span className="font-normal text-[#6E6E6E]">
-                      (used once to sign, never stored)
+                      (ephemeral sign only)
                     </span>
                   </label>
                   <input
@@ -907,14 +1377,14 @@ export function ConciergeView({
                     value={payerPrivateKey}
                     onChange={(e) => setPayerPrivateKey(e.target.value)}
                     placeholder="0x…"
-                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
+                    className="mt-1 w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
                   />
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setShowAdvancedHeader((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] text-[#8E8E8E] hover:text-[#FFFFFF]"
+                  className="inline-flex items-center gap-1 text-[11px] text-[#8E8E8E] hover:text-white"
                 >
                   <ChevronDown
                     className={`h-3 w-3 transition ${
@@ -930,7 +1400,7 @@ export function ConciergeView({
                     value={rawPaymentSig}
                     onChange={(e) => setRawPaymentSig(e.target.value)}
                     placeholder="Base64 PAYMENT-SIGNATURE…"
-                    className="w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-[#FFFFFF] focus:border-white focus:outline-none"
+                    className="w-full rounded-xl border border-[#282828] bg-[#070707] px-3 py-2 font-mono text-xs text-white focus:border-white focus:outline-none"
                   />
                 )}
               </div>
@@ -953,7 +1423,7 @@ export function ConciergeView({
                   ? "Signing Hedera Transfer…"
                   : paymentStep === "settling"
                     ? "Settling with Blocky402…"
-                    : `Authorize ${challenge.agent.priceHbar.toFixed(2)} HBAR & Run`}
+                    : `Authorize ${challenge.agent.priceHbar.toFixed(2)} HBAR & Unlock`}
               </motion.button>
             </motion.div>
           </div>
