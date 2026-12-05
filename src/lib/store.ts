@@ -115,7 +115,9 @@ interface StoreShape {
   ledger: LedgerEntry[];
 }
 
-const STORE_DIR = path.join(process.cwd(), "data");
+const STORE_DIR = process.env.VERCEL
+  ? path.join("/tmp", "agent-mart-data")
+  : path.join(process.cwd(), "data");
 const STORE_PATH = path.join(STORE_DIR, "runtime-store.json");
 
 const SEEDED_AGENTS: MarketplaceAgent[] = [
