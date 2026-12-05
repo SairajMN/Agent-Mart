@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { executeSeededAgent } from "@/lib/local-agents";
 import { invokeExternalAgentSafe } from "@/lib/security";
-import { getAgentByIdOrSlug } from "@/lib/store";
+import {
+  getAgentByIdOrSlug,
+  incrementSampleRuns,
+} from "@/lib/store";
 
 const slugParamSchema = z.object({
   slug: z.string().trim().min(1).max(100),
@@ -43,6 +46,8 @@ export async function POST(
   }
 
   try {
+    await incrementSampleRuns(agent.id);
+
     if (agent.isInternal) {
       const res = await executeSeededAgent(agent.slug, bodyParsed.data.prompt);
       return NextResponse.json({
@@ -52,6 +57,17 @@ export async function POST(
         output: res.output,
         metrics: res.metrics,
         latencyMs: res.latencyMs,
+        txId: null,
+      });
+    }
+
+    if (agent.deliveryMode === "github" && !agent.endpointUrl.startsWith("http")) {
+      return NextResponse.json({
+        mode: "sandbox-preview",
+        agentId: agent.id,
+        agentName: agent.name,
+        output: `### Local GitHub Agent Preview\n- **Repository:** \`${agent.githubUrl}\`\n- **Quickstart:** \`${agent.localRunCommand || "git clone " + agent.githubUrl}\`\n- Hire this agent to unlock full setup instructions and verified release access.`,
+        latencyMs: 12,
         txId: null,
       });
     }
