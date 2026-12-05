@@ -5,7 +5,9 @@ import { assertSafeExternalWebhookUrl } from "@/lib/security";
 import {
   addRequestSubmission,
   approveRequestWinner,
+  cancelBountyRequest,
   createBountyRequest,
+  declineRequestSubmission,
   getAgentByIdOrSlug,
   listRequests,
 } from "@/lib/store";
@@ -13,6 +15,18 @@ import {
 const getRequestsQuerySchema = z.object({
   status: z.enum(["Open", "Submitted", "Completed", "Cancelled"]).optional(),
 });
+
+const briefSpecSchema = z
+  .object({
+    title: z.string().trim().min(3).max(140),
+    summary: z.string().trim().min(6).max(1_200),
+    inputsOutputs: z.string().trim().min(3).max(600),
+    deliveryPreference: z.enum(["cloud", "github", "hybrid"]),
+    acceptanceCriteria: z.string().trim().min(3).max(600),
+  })
+  .nullable()
+  .optional()
+  .default(null);
 
 const requestMutationSchema = z.discriminatedUnion("action", [
   z.object({
@@ -26,6 +40,7 @@ const requestMutationSchema = z.discriminatedUnion("action", [
       .regex(/^\d+(\.\d{1,8})?$/)
       .refine((v) => Number(v) > 0, "Amount must be positive"),
     prompt: z.string().trim().min(8).max(2_000),
+    briefSpec: briefSpecSchema,
     onChainId: z.number().int().positive().nullable().optional().default(null),
     escrowTxHash: z
       .string()
@@ -37,10 +52,30 @@ const requestMutationSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("submit"),
     requestId: z.string().trim().min(1).max(80),
-    agentId: z.string().trim().min(1).max(100),
+    agentId: z.string().trim().max(100).optional().default(""),
+    agentName: z.string().trim().max(100).optional().default(""),
     builderAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
-    endpointUrl: z.string().trim().min(1).max(240),
-    previewSummary: z.string().trim().min(6).max(600),
+    deliveryMode: z
+      .enum(["cloud", "github", "hybrid"])
+      .optional()
+      .default("hybrid"),
+    endpointUrl: z.string().trim().max(240).optional().default(""),
+    githubUrl: z.string().trim().url().max(240).nullable().optional().default(null),
+    localRunCommand: z
+      .string()
+      .trim()
+      .max(180)
+      .nullable()
+      .optional()
+      .default(null),
+    previewSummary: z.string().trim().min(6).max(800),
+    sampleOutput: z
+      .string()
+      .trim()
+      .max(2_000)
+      .nullable()
+      .optional()
+      .default(null),
     txHash: z
       .string()
       .regex(/^0x[a-fA-F0-9]{64}$/)
@@ -53,7 +88,28 @@ const requestMutationSchema = z.discriminatedUnion("action", [
     requestId: z.string().trim().min(1).max(80),
     submissionIndex: z.number().int().min(0).max(500),
     requesterAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+    rating: z.number().int().min(1).max(5).optional(),
+    feedback: z.string().trim().max(500).optional(),
     settlementTxHash: z
+      .string()
+      .regex(/^0x[a-fA-F0-9]{64}$/)
+      .nullable()
+      .optional()
+      .default(null),
+  }),
+  z.object({
+    action: z.literal("decline"),
+    requestId: z.string().trim().min(1).max(80),
+    submissionIndex: z.number().int().min(0).max(500),
+    requesterAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+    feedback: z.string().trim().min(3).max(500),
+    rating: z.number().int().min(1).max(5).optional(),
+  }),
+  z.object({
+    action: z.literal("cancel"),
+    requestId: z.string().trim().min(1).max(80),
+    requesterAddress: z.string().regex(/^0x[a-fA-F0-9]{40}$/),
+    refundTxHash: z
       .string()
       .regex(/^0x[a-fA-F0-9]{64}$/)
       .nullable()
@@ -124,26 +180,58 @@ export async function POST(request: Request) {
         tokenAddress: body.tokenAddress,
         amountFormatted: body.amountFormatted,
         prompt: body.prompt,
+        briefSpec: body.briefSpec,
         escrowTxHash: body.escrowTxHash,
       });
       return NextResponse.json({ request: created }, { status: 201 });
     }
 
     if (body.action === "submit") {
-      const agent = await getAgentByIdOrSlug(body.agentId);
-      if (!body.endpointUrl.startsWith("/api/agents/")) {
-        await assertSafeExternalWebhookUrl(body.endpointUrl);
+      const agent = body.agentId
+        ? await getAgentByIdOrSlug(body.agentId)
+        : null;
+      const effectiveEndpoint = body.endpointUrl || agent?.endpointUrl || "";
+      if (
+        effectiveEndpoint &&
+        !effectiveEndpoint.startsWith("/api/agents/")
+      ) {
+        await assertSafeExternalWebhookUrl(effectiveEndpoint);
       }
 
       const identity = await resolveIdentity(body.builderAddress);
       const updated = await addRequestSubmission(body.requestId, {
-        agentId: agent?.id || body.agentId,
-        agentName: agent?.name || "Custom Builder Agent",
+        agentId: agent?.id || body.agentId || `pitch-${Date.now().toString(36)}`,
+        agentName: body.agentName || agent?.name || "Custom Builder Pitch",
         builderAddress: body.builderAddress,
         builderEns: identity.ensName || agent?.builderEns || "",
-        endpointUrl: body.endpointUrl,
+        deliveryMode: body.deliveryMode,
+        endpointUrl: effectiveEndpoint || body.githubUrl || "https://github.com",
+        githubUrl: body.githubUrl || agent?.githubUrl || null,
+        localRunCommand:
+          body.localRunCommand || agent?.localRunCommand || null,
         previewSummary: body.previewSummary,
+        sampleOutput: body.sampleOutput,
         txHash: body.txHash,
+      });
+      return NextResponse.json({ request: updated });
+    }
+
+    if (body.action === "decline") {
+      const updated = await declineRequestSubmission({
+        requestId: body.requestId,
+        submissionIndex: body.submissionIndex,
+        requesterAddress: body.requesterAddress,
+        feedback: body.feedback,
+        rating: body.rating,
+      });
+      return NextResponse.json({ request: updated });
+    }
+
+    if (body.action === "cancel") {
+      const updated = await cancelBountyRequest({
+        requestId: body.requestId,
+        requesterAddress: body.requesterAddress,
+        refundTxHash: body.refundTxHash,
       });
       return NextResponse.json({ request: updated });
     }
@@ -153,6 +241,8 @@ export async function POST(request: Request) {
       submissionIndex: body.submissionIndex,
       requesterAddress: body.requesterAddress,
       settlementTxHash: body.settlementTxHash,
+      rating: body.rating,
+      feedback: body.feedback,
     });
     return NextResponse.json({ request: updated });
   } catch (err) {
