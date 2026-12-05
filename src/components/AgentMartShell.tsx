@@ -23,17 +23,19 @@ import {
   useCursorPopover,
 } from "@/components/ui/CursorFollower";
 import { BooksView } from "@/components/views/BooksView";
+import { BuilderStudioView } from "@/components/views/BuilderStudioView";
 import { ConciergeView } from "@/components/views/ConciergeView";
 import { DirectoryView } from "@/components/views/DirectoryView";
 import { RequestsView } from "@/components/views/RequestsView";
 import { CONTRACT_ADDRESSES, VERIFIED_PASS_ABI } from "@/lib/contracts";
 
-type TabId = "concierge" | "directory" | "requests" | "books";
+type TabId = "concierge" | "directory" | "requests" | "studio" | "books";
 
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: "concierge", label: "Ask Concierge" },
   { id: "directory", label: "Explore Agents" },
-  { id: "requests", label: "Bounty Board" },
+  { id: "requests", label: "Developer Briefs" },
+  { id: "studio", label: "Creator Studio" },
   { id: "books", label: "Live Financials" },
 ];
 
@@ -333,10 +335,7 @@ function ShellContent() {
             holderAvatar={holderIdentity.avatarUrl}
             mintingPass={mintingPass}
             initialSelectedAgent={selectedAgent}
-            onPostLiveRequest={(promptText) => {
-              setPrefilledRequestPrompt(promptText);
-              setActiveTab("requests");
-            }}
+            onBriefPublished={() => setActiveTab("requests")}
             onMintPass={handleMintVerifiedPass}
             onInspectPass={() => setPassModalOpen(true)}
             onPnlRecorded={() => setLedgerRefreshCount((c) => c + 1)}
@@ -361,6 +360,13 @@ function ShellContent() {
             onClearPrefill={() => setPrefilledRequestPrompt("")}
             onRequireVerify={() => setPassModalOpen(true)}
             onOpenGovernance={() => setGovernanceOpen(true)}
+          />
+        )}
+
+        {activeTab === "studio" && (
+          <BuilderStudioView
+            onGoPublishAgent={() => setActiveTab("directory")}
+            onGoPitchBrief={() => setActiveTab("requests")}
           />
         )}
 
