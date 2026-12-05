@@ -6,7 +6,7 @@ import {
   rabbyWallet,
 } from "@rainbow-me/rainbowkit/wallets";
 import { createConfig, http } from "wagmi";
-import { foundry, hederaTestnet, mainnet, sepolia } from "wagmi/chains";
+import { hederaTestnet, mainnet, sepolia } from "wagmi/chains";
 
 const sepoliaRpc =
   process.env.NEXT_PUBLIC_EVM_RPC_URL ||
@@ -32,11 +32,10 @@ const connectors = connectorsForWallets(
 
 export const wagmiConfig = createConfig({
   connectors,
-  chains: [hederaTestnet, sepolia, foundry, mainnet],
+  chains: [hederaTestnet, sepolia, mainnet],
   transports: {
-    [sepolia.id]: http(sepoliaRpc),
     [hederaTestnet.id]: http("https://testnet.hashio.io/api"),
-    [foundry.id]: http("http://127.0.0.1:8545"),
+    [sepolia.id]: http(sepoliaRpc),
     [mainnet.id]: http(mainnetRpc),
   },
   ssr: true,
